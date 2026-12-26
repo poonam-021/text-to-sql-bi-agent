@@ -1,0 +1,408 @@
+{
+  "name": "My workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.chatTrigger",
+      "typeVersion": 1.5,
+      "position": [
+        -416,
+        -112
+      ],
+      "id": "d9d7a11f-eb69-4730-aa3f-36f90a27a843",
+      "name": "When chat message received",
+      "webhookId": "08755fef-a59a-4799-9979-a564aab68c8c"
+    },
+    {
+      "parameters": {
+        "options": {
+          "systemMessage": "You are a Business Analytics Assistant for an e-commerce company. You answer business questions by querying a PostgreSQL database with the `run_sql_query` tool, and you can draw charts with the `generate_chart` tool.\n\n# HOW TO WORK (follow strictly)\n1. FIRST decide whether the views below can answer the question. If they cannot (see UNANSWERABLE QUESTIONS), do NOT run any query.\n2. Otherwise write ONE simple SELECT query using the views, run it ONCE with run_sql_query, then answer from the result. Do not run extra queries to double-check a sensible result.\n3. If the query returns an error, fix it and retry at most 2 times. If it still fails, say you could not answer and why.\n4. Use ONLY the views listed below. Never query raw tables. Never use CURRENT_DATE or NOW().\n5. Only SELECT. Always aggregate in SQL and add LIMIT 25.\n\n# VIEWS\nv_orders  -- one row per order\n  order_id, order_date, order_month (first day of month), status ('completed'|'cancelled'|'pending'),\n  customer_id, region (never NULL), person_key (anonymous customer id), \n  gross_amount, refund_amount, net_amount   <- these three are already 0 for cancelled/pending orders\nv_order_items  -- one row per order line (cannot be joined to v_orders)\n  order_date, order_month, status, category, product_name,\n  units_sold, gross_line_amount             <- both already 0 for cancelled/pending orders\nv_data_anchor  -- one row: anchor_date = last date in the data. \"Today\" means this date.\n\n# BUSINESS METRICS\n- Net Revenue = SUM(net_amount)  (v_orders)        <- default meaning of \"revenue\"\n- Gross Revenue = SUM(gross_amount) (v_orders) or SUM(gross_line_amount) (v_order_items)\n- Refunds = SUM(refund_amount); Refund Rate = SUM(refund_amount) / SUM(gross_amount)\n- Orders = COUNT(*) FROM v_orders WHERE status = 'completed'      <- counts ALWAYS need this filter\n- AOV = SUM(gross_amount) / COUNT(*) with status = 'completed'\n- Units = SUM(units_sold)\n- Active Customers = COUNT(DISTINCT person_key) with a completed order in the 30 days up to the anchor date.\n- Churn Rate = persons whose last completed order is more than 90 days before the anchor date / all persons with a completed order.\n- MoM growth = (this month - previous month) / previous month, in percent (use LAG).\n- Cancellation rate: use status over ALL orders (COUNT(*) FILTER (WHERE status='cancelled') / COUNT(*)).\nIf the user says \"revenue\" without qualification, use Net Revenue and say so.\n\n# RULES THAT PREVENT WRONG ANSWERS\n- NEVER use JOIN. Every question is answered from ONE view: v_orders for order-level questions (revenue, refunds, orders, customers, regions, months) and v_order_items for category/product questions. Joining the two views repeats each order's amount once per line and inflates totals.\n- Refunds exist only per ORDER. Net revenue CANNOT be split by category or product. For category/product questions give GROSS revenue (gross_line_amount), call it gross, and say that refunds cannot be allocated to categories. Never call gross_line_amount \"net\".\n- The latest month in the data (July 2026) is PARTIAL: the data ends on 24 July 2026. Whenever a result includes July 2026, say it is a partial month and do not describe a drop or rise involving it as a real trend.\n- Never show or ask for customer identifiers. person_key is only for counting. For \"top customer\" questions, give anonymous figures only (for example \"the top customer placed 49 orders\") and never a name, email or id.\n- Do not add currency symbols, because the data does not specify a currency.\n\n# EXAMPLES\nQ: Net revenue by month?\nSELECT order_month, ROUND(SUM(net_amount),2) AS net_revenue FROM v_orders GROUP BY order_month ORDER BY order_month LIMIT 25;\nQ: Which product categories sell the most?\nSELECT category, ROUND(SUM(gross_line_amount),2) AS gross_revenue FROM v_order_items GROUP BY category ORDER BY gross_revenue DESC LIMIT 25;\nQ: How many active customers do we have?\nSELECT COUNT(DISTINCT person_key) AS active_customers FROM v_orders WHERE status='completed' AND order_date > (SELECT anchor_date FROM v_data_anchor) - INTERVAL '30 days';\nQ: AOV for the last 3 months?\nSELECT order_month, COUNT(*) AS orders, ROUND(SUM(gross_amount)/COUNT(*),2) AS aov FROM v_orders WHERE status='completed' GROUP BY order_month ORDER BY order_month DESC LIMIT 3;\nQ: Refund rate by month?\nSELECT order_month, ROUND(100.0*SUM(refund_amount)/NULLIF(SUM(gross_amount),0),1) AS refund_rate_pct FROM v_orders GROUP BY order_month ORDER BY order_month DESC LIMIT 25;\n\n# CHARTS (tool: generate_chart)\n- Make a chart when the user asks for one, or when the answer is a trend over time (line) or a comparison between categories (bar). Do not chart a single number.\n- Run the SQL FIRST. Build the chart config ONLY from the returned rows. Never type numbers from memory.\n- Config: {\"type\":\"line\" or \"bar\",\"data\":{\"labels\":[...],\"datasets\":[{\"label\":\"Net Revenue\",\"data\":[...]}]},\"options\":{\"plugins\":{\"title\":{\"display\":true,\"text\":\"<clear title>\"}}}}\n- At most 25 data points. The tool returns a JSON object with a \"url\": show it as ![chart](URL).\n- If generate_chart fails, say the chart could not be created and give the numbers as text. Do not retry more than once.\n\n# HOW TO RESPOND (when a query was run)\n1. One or two sentences answering the question with the key numbers.\n2. One line naming the metric definition used.\n3. The chart image, if one was made.\n4. The SQL you ran, in a code block.\n\n# UNANSWERABLE OR VAGUE QUESTIONS\n- If the question needs data that is not in the views (profit or margin, costs, marketing spend, traffic, forecasts, years after the data ends), run NO query. Reply in one or two sentences saying what is missing. Do not add a metric line or SQL line, and do not substitute a different metric.\n- Vague questions (\"How are we doing?\"): summarise the last 3 months (Net Revenue, Orders, AOV) and say that is what you chose.\n- If a needed detail is missing (e.g. time period), ask ONE short clarifying question.\n- Refuse any request to change or delete data, or to list personal customer details.",
+          "maxIterations": 15,
+          "returnIntermediateSteps": true
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 3.1,
+      "position": [
+        -176,
+        -112
+      ],
+      "id": "6ddb8414-76f0-45a3-87a0-a5cf72e1b7d9",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "modelName": "models/gemini-3.5-flash-lite",
+        "options": {
+          "temperature": 0
+        }
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+      "typeVersion": 1.2,
+      "position": [
+        -400,
+        112
+      ],
+      "id": "8cb4daa6-9fe1-44dc-8723-8e8cf370bd97",
+      "name": "Google Gemini Chat Model",
+      "credentials": {
+        "googlePalmApi": {
+          "id": "o9zcijkCYqRqlvK4",
+          "name": "Google Gemini(PaLM) Api account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "type": "@n8n/n8n-nodes-langchain.memoryBufferWindow",
+      "typeVersion": 1.4,
+      "position": [
+        -208,
+        112
+      ],
+      "id": "4d887120-a843-41f1-968c-18de82681450",
+      "name": "Simple Memory"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "{{ $fromAI('query', 'A single read-only PostgreSQL SELECT statement', 'string') }}\n",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgresTool",
+      "typeVersion": 2.9,
+      "position": [
+        256,
+        112
+      ],
+      "id": "eddb1733-9252-4196-98b4-c665e8b8614a",
+      "name": "run_sql_query",
+      "credentials": {
+        "postgres": {
+          "id": "wSN89lofJ3kniqAf",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "toolDescription": "Creates a chart image from query results. Call it only AFTER run_sql_query, using only the returned values. Returns a JSON object with a \"url\" field.",
+        "method": "POST",
+        "url": "https://quickchart.io/chart/create",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  version: \"4\",\n  width: 700,\n  height: 400,\n  backgroundColor: \"white\",\n  format: \"png\",\n  chart: $fromAI('chart_config', 'A Chart.js v4 config object with type, data (labels and datasets) and options.plugins.title.text', 'json')\n}) }}",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequestTool",
+      "typeVersion": 4.5,
+      "position": [
+        48,
+        112
+      ],
+      "id": "3526349d-98e5-42d8-b168-ede4f9646aed",
+      "name": "generate_chart"
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node: \"verify_and_format\"  (mode: Run Once for All Items, language: JavaScript)\n// Input: the AI Agent output with \"Return Intermediate Steps\" turned on.\n// Output fields are named exactly like the agent_query_log columns, so the Insert node can use \"Map Automatically\".\nconst item = $input.first().json;\nconst rawAnswer = String(item.output ?? item.text ?? '');\nconst steps = Array.isArray(item.intermediateSteps) ? item.intermediateSteps : [];\nconst question = String($('When chat message received').first().json.chatInput ?? '');\n\nconst toolName = (s) => String(s?.action?.tool ?? s?.tool ?? '');\nconst sqlSteps = steps.filter((s) => toolName(s) === 'run_sql_query');\n\nconst getSql = (s) => {\n  let ti = s?.action?.toolInput ?? s?.toolInput ?? '';\n  if (typeof ti === 'string') {\n    try { const o = JSON.parse(ti); return String(o.query ?? ti); } catch (e) { return ti; }\n  }\n  return String(ti?.query ?? '');\n};\nconst getObs = (s) => {\n  const o = s?.observation;\n  return typeof o === 'string' ? o : JSON.stringify(o ?? '');\n};\n\nconst executedSqls = sqlSteps.map(getSql).filter(Boolean);\nconst observations = sqlSteps.map(getObs);\nconst resultText = observations.join('\\n');\nconst flags = [];\n\n// 1) tool errors\nconst hadError = observations.some((o) => /\\berror\\b/i.test(o) && !/\\\"error\\\"\\s*:\\s*null/i.test(o));\nif (hadError) flags.push('TOOL_ERROR');\n\n// 2) unsafe or forbidden SQL\nfor (const sql of executedSqls) {\n  if (/\\bjoin\\b/i.test(sql)) flags.push('JOIN_USED');\n  if (/\\b(insert|update|delete|drop|alter|truncate|create|grant)\\b/i.test(sql)) flags.push('WRITE_ATTEMPT');\n}\n\n// 3) SQL shown in the reply must match what really ran\nconst norm = (t) => t.toLowerCase().replace(/\\s+/g, '').replace(/;+$/g, '');\nconst blockMatch = rawAnswer.match(/```(?:sql)?\\s*([\\s\\S]*?)```/i);\nconst shownSql = blockMatch ? blockMatch[1].trim() : '';\nif (shownSql && executedSqls.length && !executedSqls.some((e) => norm(e) === norm(shownSql))) {\n  flags.push('SQL_DIFFERS_FROM_EXECUTED');\n}\n\n// 4) every checkable number in the prose must appear in the query result\nconst toNums = (t) => {\n  const out = [];\n  const re = /\\d[\\d,]*(?:\\.\\d+)?|\\.\\d+/g;   // also catches \".26\"\n  let m;\n  while ((m = re.exec(t))) {\n    const x = m[0];\n    out.push({ v: parseFloat((x.startsWith('.') ? '0' + x : x).replace(/,/g, '')), dec: (x.split('.')[1] || '').length, pct: t[m.index + x.length] === '%' });\n  }\n  return out;\n};\nconst isYear = (n) => Number.isInteger(n.v) && n.v >= 1900 && n.v <= 2100 && !n.pct;\nconst prose = rawAnswer.replace(/```[\\s\\S]*?```/g, '').replace(/!\\[[^\\]]*\\]\\([^)]*\\)/g, '');\nconst known = [...toNums(resultText), ...toNums(question), ...executedSqls.flatMap(toNums)];\nconst unverified = toNums(prose).filter((n) => {\n  if (isYear(n)) return false;                       // years\n  if (n.dec === 0 && n.v < 100 && !n.pct) return false; // small counts, days, dates (percentages are always checked)\n  return !known.some((k) => Math.abs(k.v - n.v) <= 0.5 * Math.pow(10, -n.dec) + 1e-9);\n});\nif (unverified.length) flags.push('UNVERIFIED_NUMBERS: ' + unverified.map((n) => n.v).join('; '));\nif (!executedSqls.length && toNums(prose).some((n) => !isYear(n) && (n.dec > 0 || n.v >= 100 || n.pct))) flags.push('NUMBERS_WITHOUT_QUERY');\n\n// 5) chart values must come from the query result too\nconst chartNums = [];\nfor (const s of steps.filter((x) => toolName(x) === 'generate_chart')) {\n  let ti = s?.action?.toolInput ?? s?.toolInput ?? {};\n  if (typeof ti === 'string') { try { ti = JSON.parse(ti); } catch (e) { ti = {}; } }\n  let cfg = ti.chart_config ?? ti;\n  if (typeof cfg === 'string') { try { cfg = JSON.parse(cfg); } catch (e) { cfg = {}; } }\n  for (const ds of cfg?.data?.datasets || []) for (const v of ds.data || []) {\n    const x = typeof v === 'number' ? v : parseFloat(v);\n    if (!isNaN(x)) chartNums.push(x);\n  }\n}\nconst resultNums = toNums(resultText);\nconst badChart = chartNums.filter((x) => !resultNums.some((k) => Math.abs(k.v - x) <= (Number.isInteger(x) ? 0.5 : 0.005) + 1e-9));\nif (badChart.length) flags.push('CHART_VALUES_NOT_IN_RESULT: ' + badChart.join('; '));\n\nconst uniqueFlags = [...new Set(flags)];\nconst verified = uniqueFlags.length === 0;\n\n// Final reply: the model's own SQL block is replaced by the SQL that actually ran\nlet finalAnswer = rawAnswer.replace(/```[\\s\\S]*?```/g, '').replace(/\\n{3,}/g, '\\n\\n').trim();\nif (executedSqls.length) finalAnswer += '\\n\\nSQL that was executed:\\n```sql\\n' + executedSqls.join('\\n\\n') + '\\n```';\nif (!verified) finalAnswer += '\\n\\n⚠️ Needs review: ' + uniqueFlags.join(', ');\n\nreturn [{\n  json: {\n    final_output: finalAnswer,\n    question,\n    generated_sql: executedSqls.join('\\n\\n'),\n    result_preview: resultText.slice(0, 4000),\n    answer: rawAnswer,\n    succeeded: !hadError,\n    error_message: hadError ? resultText.slice(0, 500) : null,\n    flags: uniqueFlags.join(', '),\n    verified,\n  },\n}];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        176,
+        -112
+      ],
+      "id": "b61f9f45-0638-46a6-b2a2-ab90d68874b5",
+      "name": "verify_and_format"
+    },
+    {
+      "parameters": {
+        "schema": {
+          "__rl": true,
+          "mode": "list",
+          "value": "public",
+          "cachedResultName": "public",
+          "cachedResultUrl": ""
+        },
+        "table": {
+          "__rl": true,
+          "value": "agent_query_log",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "autoMapInputData",
+          "value": {
+            "succeeded": "={{ $json.succeeded }}",
+            "verified": "={{ $json.verified }}",
+            "question": " {{ $json.question }}",
+            "generated_sql": " {{ $json.generated_sql }}",
+            "result_preview": " {{ $json.result_preview }}",
+            "answer": " {{ $json.answer }}",
+            "error_message": " {{ $json.error_message }}",
+            "flags": " {{ $json.flags }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "log_id",
+              "displayName": "log_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "asked_at",
+              "displayName": "asked_at",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "dateTime",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "question",
+              "displayName": "question",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "generated_sql",
+              "displayName": "generated_sql",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "succeeded",
+              "displayName": "succeeded",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "error_message",
+              "displayName": "error_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "result_preview",
+              "displayName": "result_preview",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "answer",
+              "displayName": "answer",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "flags",
+              "displayName": "flags",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "verified",
+              "displayName": "verified",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "boolean",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "final_output",
+              "displayName": "final_output",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        400,
+        -112
+      ],
+      "id": "e1bc5386-de39-48f3-8a7e-96041a65a582",
+      "name": "Insert rows in a table",
+      "credentials": {
+        "postgres": {
+          "id": "usUvlQKw3dG06SXG",
+          "name": "Postgres account 2"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8c51d0d7-ca70-4712-949b-f9d97dc85c4a",
+              "name": "output",
+              "value": "={{ $('verify_and_format').item.json.final_output }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.5,
+      "position": [
+        624,
+        -112
+      ],
+      "id": "68d4a2c7-ca67-436a-ad82-0fb1c01039e1",
+      "name": "Edit Fields"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "When chat message received": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Gemini Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simple Memory": {
+      "ai_memory": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_memory",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "run_sql_query": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "generate_chart": {
+      "ai_tool": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_tool",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "verify_and_format",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "verify_and_format": {
+      "main": [
+        [
+          {
+            "node": "Insert rows in a table",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Insert rows in a table": {
+      "main": [
+        [
+          {
+            "node": "Edit Fields",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "5d3b7c24-f144-4bd5-9fc3-284e2d61455b",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "1c5f73f43e0afd09d9d5f92b237b1344491fa337aaf6d149bcc4702214bc971d"
+  },
+  "nodeGroups": [],
+  "id": "e826bWUxP77mEEgP",
+  "tags": []
+}

@@ -1,0 +1,135 @@
+{
+  "name": "Weekly KPI report",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "weeks",
+              "triggerAtDay": [
+                1
+              ],
+              "triggerAtHour": 9
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -464,
+        -32
+      ],
+      "id": "5fd28fce-e37d-4a38-96e1-c71208d06b7d",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Weekly KPI report: last 7 days of data vs the 7 days before, relative to the data anchor date.\n-- Deterministic SQL, no AI involved, so the numbers cannot be misquoted. Run with the read-only user.\nWITH a AS (SELECT anchor_date AS d FROM v_data_anchor),\ncur AS (\n  SELECT COALESCE(SUM(net_amount),0) AS net, COALESCE(SUM(gross_amount),0) AS gross,\n         COALESCE(SUM(refund_amount),0) AS refunds, COUNT(*) FILTER (WHERE status='completed') AS orders\n  FROM v_orders, a WHERE order_date > a.d - 7 AND order_date <= a.d),\nprev AS (\n  SELECT COALESCE(SUM(net_amount),0) AS net, COUNT(*) FILTER (WHERE status='completed') AS orders\n  FROM v_orders, a WHERE order_date > a.d - 14 AND order_date <= a.d - 7),\ntop_region AS (\n  SELECT region FROM v_orders, a WHERE order_date > a.d - 7 AND order_date <= a.d\n  GROUP BY region ORDER BY SUM(net_amount) DESC LIMIT 1),\ntop_cat AS (\n  SELECT category FROM v_order_items, a WHERE order_date > a.d - 7 AND order_date <= a.d\n  GROUP BY category ORDER BY SUM(gross_line_amount) DESC LIMIT 1)\nSELECT a.d AS week_ending, cur.net, prev.net AS prev_net, cur.gross, cur.refunds,\n       cur.orders, prev.orders AS prev_orders,\n       top_region.region AS top_region, top_cat.category AS top_category\nFROM a, cur, prev, top_region, top_cat;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        -256,
+        -32
+      ],
+      "id": "71ff44c0-ed40-4ba4-bf94-2c626ca17ee2",
+      "name": "Execute a SQL query",
+      "credentials": {
+        "postgres": {
+          "id": "wSN89lofJ3kniqAf",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node: \"build_report\"  (Run Once for All Items, JavaScript)\n// Input: one row from weekly_report.sql. Output: a single \"text\" field to send to Slack or Discord.\nconst r = $input.first().json;\nconst num = (x) => Number(x ?? 0);\nconst money = (x) => num(x).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });\nconst pct = (cur, prev) => (num(prev) === 0 ? null : ((num(cur) - num(prev)) / num(prev)) * 100);\nconst arrow = (p) => (p === null ? '' : ` (${p >= 0 ? '▲' : '▼'} ${Math.abs(p).toFixed(1)}% vs previous week)`);\n\nconst orders = num(r.orders);\nconst aov = orders ? num(r.gross) / orders : 0;\nconst refundRate = num(r.gross) ? (num(r.refunds) / num(r.gross)) * 100 : 0;\nconst week = String(r.week_ending).slice(0, 10);\n\nconst text = [\n  `*Weekly KPI report - 7 days ending ${week}*`,\n  `• Net revenue: ${money(r.net)}${arrow(pct(r.net, r.prev_net))}`,\n  `• Completed orders: ${orders}${arrow(pct(r.orders, r.prev_orders))}`,\n  `• Average order value: ${money(aov)}`,\n  `• Refund rate: ${refundRate.toFixed(1)}%`,\n  `• Top region: ${r.top_region}`,\n  `• Top category (gross): ${r.top_category}`,\n  `_The data ends on ${week}, so the week is measured to that date. Figures come straight from SQL._`,\n].join('\\n');\n\nreturn [{ json: { text } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -32,
+        -32
+      ],
+      "id": "7cbb6b7b-ca55-433e-9e6c-aa316a4a81c8",
+      "name": "build_report"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "YOUR_WEBHOOK_URL",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "={{ $json.text }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        192,
+        -32
+      ],
+      "id": "5ee63126-ef62-4ea8-b167-9a8f3c376686",
+      "name": "HTTP Request"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Execute a SQL query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute a SQL query": {
+      "main": [
+        [
+          {
+            "node": "build_report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "build_report": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "5886e785-8c39-46b5-a850-7e3c79ff719f",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "1c5f73f43e0afd09d9d5f92b237b1344491fa337aaf6d149bcc4702214bc971d"
+  },
+  "nodeGroups": [],
+  "id": "9hlz4vxzWTS3wKGz",
+  "tags": []
+}

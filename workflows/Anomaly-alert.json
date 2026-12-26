@@ -1,0 +1,131 @@
+{
+  "name": "Anomaly-alert",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "triggerAtHour": 8
+            }
+          ]
+        }
+      },
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        -448,
+        -16
+      ],
+      "id": "9985ca51-21f9-4b4d-b000-fc988fa7a1fb",
+      "name": "Schedule Trigger"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "-- Daily anomaly check: the evaluation day plus the 28 days before it. Run with the read-only user.\n-- OFFSET: 0 = the latest day in the data. Set it to e.g. 40 to replay an earlier day when demoing.\nWITH a AS (SELECT anchor_date - 0 AS d FROM v_data_anchor),\ndays AS (SELECT generate_series(a.d - 28, a.d, interval '1 day')::date AS day FROM a)\nSELECT days.day::text AS day,\n       COUNT(o.order_id) FILTER (WHERE o.status = 'completed')   AS orders,\n       COALESCE(SUM(o.net_amount), 0)                            AS net_revenue,\n       (days.day = (SELECT d FROM a))                            AS is_latest\nFROM days\nLEFT JOIN v_orders o ON o.order_date = days.day\nGROUP BY days.day\nORDER BY days.day;",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.9,
+      "position": [
+        -240,
+        -16
+      ],
+      "id": "ed5d9b04-ed5f-4af4-b9ac-77202030430e",
+      "name": "Execute a SQL query",
+      "credentials": {
+        "postgres": {
+          "id": "wSN89lofJ3kniqAf",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "YOUR_WEBHOOK_URL",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "text",
+              "value": "={{ $json.text }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        288,
+        -16
+      ],
+      "id": "155346aa-40ae-4b28-8039-962c0c5a063f",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "jsCode": "// n8n Code node: \"detect_anomaly\"  (Run Once for All Items, JavaScript)\n// Input: 29 rows from anomaly_alert.sql (28 baseline days + the day being checked).\n// Output: ONE item with the alert text when something is unusual, otherwise NO items,\n// so the Slack node after it simply does not run on normal days.\nconst THRESHOLD = 2.0;                       // flag days more than 2 standard deviations from normal\nconst rows = $input.all().map((i) => i.json);\nconst isLatest = (r) => r.is_latest === true || r.is_latest === 't' || r.is_latest === 'true';\nconst latest = rows.find(isLatest);\nconst base = rows.filter((r) => !isLatest(r));\nif (!latest || base.length < 14) return [];  // not enough history to judge\n\nconst stats = (key) => {\n  const xs = base.map((r) => Number(r[key]));\n  const mean = xs.reduce((a, b) => a + b, 0) / xs.length;\n  const sd = Math.sqrt(xs.reduce((a, b) => a + (b - mean) ** 2, 0) / (xs.length - 1));\n  const x = Number(latest[key]);\n  return { x, mean, sd, z: sd === 0 ? 0 : (x - mean) / sd };\n};\nconst fmt = (n) => Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 });\nconst metrics = { 'Net revenue': stats('net_revenue'), 'Completed orders': stats('orders') };\n\nconst lines = [];\nfor (const [name, s] of Object.entries(metrics)) {\n  if (Math.abs(s.z) >= THRESHOLD) {\n    const dir = s.z > 0 ? 'higher' : 'lower';\n    lines.push(`• ${name}: ${fmt(s.x)} vs usual ${fmt(s.mean)} (${Math.abs(s.z).toFixed(1)} std devs ${dir} than the previous 28 days)`);\n  }\n}\nif (!lines.length) return [];\n\nconst text = [`:rotating_light: *Anomaly alert for ${latest.day}*`, ...lines,\n  '_Compared with the 28 days before. Check for a data issue, an outage or a genuine business change._'].join('\\n');\nreturn [{ json: { text } }];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        48,
+        -16
+      ],
+      "id": "262100ff-6155-4007-a196-e6ec5f7fba17",
+      "name": "detect_anomaly"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Execute a SQL query",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute a SQL query": {
+      "main": [
+        [
+          {
+            "node": "detect_anomaly",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "detect_anomaly": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "versionId": "ab29d139-64cc-47a7-824d-9861522648dd",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "1c5f73f43e0afd09d9d5f92b237b1344491fa337aaf6d149bcc4702214bc971d"
+  },
+  "nodeGroups": [],
+  "id": "jNQV5hk7weY1j0BQ",
+  "tags": []
+}
